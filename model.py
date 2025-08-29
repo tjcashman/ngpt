@@ -42,24 +42,38 @@ from flash_attn import flash_attn_qkvpacked_func, flash_attn_func
 
 
 def apply_rotary_position_embeddings(sinusoidal_pos, q, k):
+    # q, k: (B, nh, T, hs)
     # Split the sinusoidal_pos into sin and cos parts
     sin, cos = sinusoidal_pos.chunk(2, dim=-1)
     # Apply the rotary embeddings to the query and key
-    q_rot = torch.stack((-q[..., 1::2], q[..., ::2]), dim=-1)
+    q_rot = torch.stack((-q[..., 1::2], q[..., ::2]), dim=-1)  # (B, nh, T, hs/2, 2)
     k_rot = torch.stack((-k[..., 1::2], k[..., ::2]), dim=-1)
-    q_rot = torch.reshape(q_rot, q.shape[:-1] + (q.shape[-1]//2, 2)) * torch.stack((cos, sin), dim=-1)
-    k_rot = torch.reshape(k_rot, k.shape[:-1] + (k.shape[-1]//2, 2)) * torch.stack((cos, sin), dim=-1)
+    q_rot = q_rot * torch.stack((cos, sin), dim=-1)
+    k_rot = k_rot * torch.stack((cos, sin), dim=-1)
     q_rot = torch.reshape(q_rot, q.shape)
     k_rot = torch.reshape(k_rot, k.shape)
     return q_rot, k_rot
+
+
+def apply_rotary_position_embeddings_complex(sinusoidal_pos, q, k):
+    sinusoidal_pos_complex = torch.view_as_complex(sinusoidal_pos.reshape(*sinusoidal_pos.shape[:-1], -1, 2))
+    # Apply the rotary embeddings to the query and key
+    q_rot = torch.view_as_complex(q.float().reshape(*q.shape[:-1], -1, 2))  # (B, nh, T, hs/2)
+    k_rot = torch.view_as_complex(k.float().reshape(*k.shape[:-1], -1, 2))
+    q_rot = q_rot * sinusoidal_pos_complex
+    k_rot = k_rot * sinusoidal_pos_complex
+    q_rot = torch.view_as_real(q_rot).reshape_as(q)  # (B, nh, T, hs)
+    k_rot = torch.view_as_real(k_rot).reshape_as(k)
+    return q_rot, k_rot
+
 
 def get_sinusoidal_embeddings( n_positions, dim):
     """Generate sinusoidal positional embeddings."""
     position = torch.arange(n_positions, dtype=torch.float).unsqueeze(1)
     div_term = torch.exp(torch.arange(0, dim, 2).float() * (-math.log(10000.0) / dim))
     sinusoidal_emb = torch.zeros((n_positions, dim))
-    sinusoidal_emb[:, 0::2] = torch.sin(position * div_term)
-    sinusoidal_emb[:, 1::2] = torch.cos(position * div_term)
+    sinusoidal_emb[:, 0::2] = torch.cos(position * div_term)
+    sinusoidal_emb[:, 1::2] = torch.sin(position * div_term)
     return sinusoidal_emb
 
 
